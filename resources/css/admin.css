@@ -1,0 +1,87 @@
+.admin-settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    max-width: 760px;
+}
+
+.admin-settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+
+.admin-settings-section h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.admin-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.admin-field label {
+    font-size: 14px;
+    font-weight: 500;
+    color: #334155;
+}
+
+.admin-field input,
+.admin-field textarea {
+    width: 100%;
+    padding: 10px 12px;
+    font-size: 14px;
+    color: #0f172a;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    box-sizing: border-box;
+}
+
+.admin-field input:focus,
+.admin-field textarea:focus {
+    outline: none;
+    background: #ffffff;
+    border-color: #153155;
+}
+
+.admin-field__error {
+    font-size: 13px;
+    color: #dc2626;
+}
+
+.admin-settings-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.admin-btn-save {
+    padding: 10px 22px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #ffffff;
+    background: #153155;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.admin-btn-save:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.admin-saved-badge {
+    font-size: 14px;
+    font-weight: 500;
+    color: #15803d;
+}
