@@ -10,6 +10,8 @@ const SORT_OPTIONS = [
     { value: '5', key: 'popular', label: 'Популярністю' },
 ];
 
+const CART_STORAGE_KEY = 'shop_cart_ids_v1';
+
 function normalizeFilters(raw) {
     if (!raw || typeof raw !== 'object') return {};
     const out = {};
@@ -18,6 +20,66 @@ function normalizeFilters(raw) {
         if (list.length) out[slug] = list;
     });
     return out;
+}
+
+function normalizeIdList(raw) {
+    if (!Array.isArray(raw)) return [];
+    return Array.from(
+        new Set(
+            raw
+                .map((id) => Number(id))
+                .filter((id) => Number.isFinite(id) && id > 0)
+        )
+    );
+}
+
+function readStoredCartIds() {
+    try {
+        const parsed = JSON.parse(window.localStorage.getItem(CART_STORAGE_KEY) || '[]');
+        return normalizeIdList(parsed);
+    } catch {
+        return [];
+    }
+}
+
+function writeStoredCartIds(ids) {
+    try {
+        window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(normalizeIdList(ids)));
+    } catch {
+        // ignore storage errors
+    }
+}
+
+function extractCartIds(rawCart) {
+    const ids = [];
+
+    if (Array.isArray(rawCart)) {
+        rawCart.forEach((entry) => {
+            if (entry && typeof entry === 'object') {
+                const id = Number(entry.product_id ?? entry.id);
+                if (Number.isFinite(id) && id > 0) ids.push(id);
+            } else {
+                const id = Number(entry);
+                if (Number.isFinite(id) && id > 0) ids.push(id);
+            }
+        });
+        return normalizeIdList(ids);
+    }
+
+    if (rawCart && typeof rawCart === 'object') {
+        Object.entries(rawCart).forEach(([key, val]) => {
+            if (val && typeof val === 'object') {
+                const id = Number(val.product_id ?? val.id ?? key);
+                const qty = Number(val.quantity ?? val.qty ?? 1);
+                if (Number.isFinite(id) && id > 0 && qty > 0) ids.push(id);
+            } else {
+                const id = Number(key);
+                if (Number.isFinite(id) && id > 0 && Number(val) > 0) ids.push(id);
+            }
+        });
+    }
+
+    return normalizeIdList(ids);
 }
 
 function resolveProductImage(product) {
@@ -38,19 +100,68 @@ export default function Catalog({
     category = null,
     searchQuery = '',
     pagination = null,
+    cartIds = [],
 }) {
     const { props } = usePage();
-    const wishlistIds = Array.isArray(props.wishlistIds) ? props.wishlistIds : [];
+
+    const serverWishlistIds = useMemo(
+        () => normalizeIdList(props.wishlistIds),
+        [props.wishlistIds]
+    );
+
+    const serverCartIds = useMemo(() => {
+        const rawCart =
+            Array.isArray(cartIds) && cartIds.length
+                ? cartIds
+                : props.cartIds ?? props.cart ?? props.cartItems ?? [];
+        return extractCartIds(rawCart);
+    }, [cartIds, props.cartIds, props.cart, props.cartItems]);
+
+    const [localCartIds, setLocalCartIds] = useState(() =>
+        serverCartIds.length ? serverCartIds : readStoredCartIds()
+    );
+    const [localWishlistIds, setLocalWishlistIds] = useState(serverWishlistIds);
+    const [busyProductId, setBusyProductId] = useState(null);
+    const [toast, setToast] = useState(null);
 
     const [sortValue, setSortValue] = useState(String(sort || '1'));
     const [selectedFilters, setSelectedFilters] = useState(() => normalizeFilters(activeFilters));
     const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
     const selectRef = useRef(null);
+    const toastTimerRef = useRef(null);
     const sortValueRef = useRef(sortValue);
     const selectedFiltersRef = useRef(selectedFilters);
     sortValueRef.current = sortValue;
     selectedFiltersRef.current = selectedFilters;
+
+    const cartIdSet = useMemo(() => new Set(localCartIds), [localCartIds]);
+    const wishlistIdSet = useMemo(() => new Set(localWishlistIds), [localWishlistIds]);
+
+    useEffect(() => {
+        if (serverCartIds.length) {
+            setLocalCartIds(serverCartIds);
+            writeStoredCartIds(serverCartIds);
+        }
+    }, [serverCartIds]);
+
+    useEffect(() => {
+        setLocalWishlistIds(serverWishlistIds);
+    }, [serverWishlistIds]);
+
+    useEffect(() => {
+        return () => {
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
+    }, []);
+
+    const showToast = (message, type = 'success') => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        setToast({ message, type });
+        toastTimerRef.current = setTimeout(() => {
+            setToast(null);
+        }, 3000);
+    };
 
     const applyQuery = (nextSort, nextFilters, page = 1) => {
         const params = { sort: nextSort };
@@ -71,7 +182,6 @@ export default function Catalog({
         });
     };
 
-    // Синхронізація з jQuery nice-select, якщо він підключений у /js/main.js
     useEffect(() => {
         const $ = window.jQuery;
         const el = selectRef.current;
@@ -132,16 +242,79 @@ export default function Catalog({
         setMobileFilterOpen(false);
     };
 
-    const handleToggleWishlist = (productId) => {
-        router.post('/wishlist/toggle', { product_id: productId }, {
-            preserveScroll: true,
-        });
+    const handleToggleWishlist = (product) => {
+        const id = Number(product.id);
+        if (!id) return;
+        const wasWishlisted = wishlistIdSet.has(id);
+
+        setLocalWishlistIds((prev) =>
+            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+        );
+
+        router.post(
+            `/wishlist/toggle/${id}`,
+            {},
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onSuccess: () => {
+                    showToast(
+                        wasWishlisted
+                            ? `«${product.title}» прибрано з улюбленого`
+                            : `«${product.title}» додано в улюблене`
+                    );
+                },
+                onError: () => {
+                    setLocalWishlistIds((prev) =>
+                        wasWishlisted ? [...prev, id] : prev.filter((item) => item !== id)
+                    );
+                    showToast('Не вдалося оновити улюблене', 'error');
+                },
+            }
+        );
     };
 
-    const handleAddToCart = (productId) => {
-        router.post('/cart/add', { product_id: productId, quantity: 1 }, {
-            preserveScroll: true,
-        });
+    const handleAddToCart = (product) => {
+        const id = Number(product.id);
+        if (!id || busyProductId === id) return;
+        setBusyProductId(id);
+
+        const prevCartIds = localCartIds;
+        const nextCartIds = prevCartIds.includes(id) ? prevCartIds : [...prevCartIds, id];
+        setLocalCartIds(nextCartIds);
+        writeStoredCartIds(nextCartIds);
+
+        router.post(
+            `/cart/add/${id}`,
+            { quantity: 1 },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onSuccess: () => {
+                    showToast(`«${product.title}» додано в кошик`);
+                },
+                onError: () => {
+                    setLocalCartIds(prevCartIds);
+                    writeStoredCartIds(prevCartIds);
+                    showToast('Не вдалося додати товар у кошик', 'error');
+                },
+                onFinish: () => {
+                    setBusyProductId(null);
+                },
+            }
+        );
+    };
+
+    const handleOpenCartFromToast = () => {
+        setToast(null);
+        const cartBtn = document.querySelector(
+            '[data-cart-toggle], .js-cart-open, .header-cart, button[aria-label*="Кошик"]'
+        );
+        if (cartBtn) {
+            cartBtn.click();
+            return;
+        }
+        router.visit('/checkout');
     };
 
     const listItems = Array.isArray(products) ? products : products?.data ?? [];
@@ -166,6 +339,45 @@ export default function Catalog({
     return (
         <PublicLayout title={pageTitle}>
             <Head title={pageTitle} />
+
+            {toast && (
+                <div
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                        position: 'fixed',
+                        right: '20px',
+                        bottom: '20px',
+                        zIndex: 9999,
+                        padding: '12px 18px',
+                        borderRadius: '10px',
+                        background: toast.type === 'error' ? '#b91c1c' : '#153155',
+                        color: '#fff',
+                        fontSize: '14px',
+                        boxShadow: '0 10px 25px rgba(0, 0, 0, 0.18)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '12px',
+                    }}
+                >
+                    <span>{toast.message}</span>
+                    <button
+                        type="button"
+                        onClick={handleOpenCartFromToast}
+                        style={{
+                            background: 'none',
+                            border: 0,
+                            padding: 0,
+                            color: '#bfe4ff',
+                            textDecoration: 'underline',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                        }}
+                    >
+                        Кошик
+                    </button>
+                </div>
+            )}
 
             <section className="catalog-section">
                 <div className="container">
@@ -324,24 +536,40 @@ export default function Catalog({
                             ) : (
                                 <div className="catalog-list">
                                     {listItems.map((product) => {
-                                        const isFav = wishlistIds.includes(product.id);
+                                        const id = Number(product.id);
+                                        const isFav = wishlistIdSet.has(id);
+                                        const isInCart = cartIdSet.has(id);
+                                        const isBusy = busyProductId === id;
                                         const imgSrc = resolveProductImage(product);
                                         const productHref = product.slug ? `/product/${product.slug}` : '#';
 
                                         return (
-                                            <div key={product.id} className="product-card">
+                                            <div key={product.id} className="product-card" data-product-id={product.id}>
                                                 <div className="product-card__header">
                                                     <button
                                                         type="button"
                                                         className={`product-card__favorit ${isFav ? 'is-active active' : ''}`}
-                                                        onClick={() => handleToggleWishlist(product.id)}
-                                                        aria-label="Додати в обране"
+                                                        onClick={(e) => {
+                                                            e.preventDefault();
+                                                            e.stopPropagation();
+                                                            handleToggleWishlist(product);
+                                                        }}
+                                                        aria-label={isFav ? 'Прибрати з обраного' : 'В обране'}
+                                                        aria-pressed={isFav}
                                                     >
                                                         <svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                                            <rect x="0.5" y="0.5" width="37" height="37" rx="18.5" stroke="#BFE4FF" />
+                                                            <rect
+                                                                x="0.5"
+                                                                y="0.5"
+                                                                width="37"
+                                                                height="37"
+                                                                rx="18.5"
+                                                                fill={isFav ? '#3D81B3' : 'none'}
+                                                                stroke="#3D81B3"
+                                                            />
                                                             <path
                                                                 d="M23.813 9.76147C21.8253 9.76147 20.0849 10.6162 19.0001 12.0611C17.9153 10.6162 16.1749 9.76147 14.1872 9.76147C12.605 9.76326 11.088 10.3926 9.96919 11.5114C8.85036 12.6303 8.22102 14.1472 8.21924 15.7295C8.21924 22.4675 18.2098 27.9215 18.6353 28.1467C18.7474 28.207 18.8728 28.2386 19.0001 28.2386C19.1274 28.2386 19.2528 28.207 19.3649 28.1467C19.7904 27.9215 29.781 22.4675 29.781 15.7295C29.7792 14.1472 29.1498 12.6303 28.031 11.5114C26.9122 10.3926 25.3952 9.76326 23.813 9.76147ZM19.0001 26.5873C17.2424 25.5631 9.75936 20.8975 9.75936 15.7295C9.76089 14.5556 10.2279 13.4302 11.0579 12.6002C11.888 11.7701 13.0133 11.3031 14.1872 11.3016C16.0594 11.3016 17.6313 12.2988 18.2878 13.9006C18.3458 14.0418 18.4445 14.1626 18.5713 14.2476C18.6982 14.3326 18.8474 14.378 19.0001 14.378C19.1528 14.378 19.302 14.3326 19.4289 14.2476C19.5557 14.1626 19.6544 14.0418 19.7124 13.9006C20.3689 12.2959 21.9408 11.3016 23.813 11.3016C24.9869 11.3031 26.1122 11.7701 26.9423 12.6002C27.7723 13.4302 28.2393 14.5556 28.2408 15.7295C28.2408 20.8898 20.7558 25.5622 19.0001 26.5873Z"
-                                                                fill="#3D81B3"
+                                                                fill={isFav ? '#FFFFFF' : '#3D81B3'}
                                                             />
                                                         </svg>
                                                     </button>
@@ -358,10 +586,15 @@ export default function Catalog({
                                                     <div className="product-card__price">{product.price} ₴</div>
                                                     <button
                                                         type="button"
-                                                        className="button"
-                                                        onClick={() => handleAddToCart(product.id)}
+                                                        className={`button ${isInCart ? 'button--type2 is-in-cart active' : ''}`}
+                                                        disabled={isBusy}
+                                                        onClick={(e) => {
+                                                            e.preventDefault();
+                                                            e.stopPropagation();
+                                                            handleAddToCart(product);
+                                                        }}
                                                     >
-                                                        В корзину
+                                                        {isInCart ? 'В корзині' : 'В корзину'}
                                                     </button>
                                                 </div>
                                             </div>

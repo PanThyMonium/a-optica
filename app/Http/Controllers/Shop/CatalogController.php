@@ -139,6 +139,21 @@ class CatalogController extends Controller
             ->values()
             ->all();
 
+        $rawCart = $request->session()->get('cart', []);
+        $cartIds = collect(is_array($rawCart) ? $rawCart : [])
+            ->map(function ($item, $key) {
+                if (is_array($item)) {
+                    $qty = (int) ($item['quantity'] ?? $item['qty'] ?? 1);
+                    return $qty > 0 ? (int) ($item['product_id'] ?? $item['id'] ?? $key) : null;
+                }
+
+                return (int) $item > 0 ? (int) $key : null;
+            })
+            ->filter(fn ($id) => $id && $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+
         return Inertia::render('Shop/Catalog', [
             'products' => $products,
             'filters' => $filters,
@@ -150,6 +165,7 @@ class CatalogController extends Controller
                 'slug' => $category->slug,
             ] : null,
             'searchQuery' => $searchQuery,
+            'cartIds' => $cartIds,
             'pagination' => [
                 'current_page' => $paginator->currentPage(),
                 'last_page' => $paginator->lastPage(),
